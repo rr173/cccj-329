@@ -159,4 +159,88 @@ s, _ = call("POST", "/licenses", {
     "time_start": TS, "time_end": TE})
 expect("empty frame range -> 422", s == 422)
 
+# 11. quota packs + bookings + check-in (real clock: book a near-future
+# screening and wait for its window to open so it can be verified).
+import time
+
+LATAM_TS = (_now + timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+LATAM_TE = (_now + timedelta(days=60)).strftime("%Y-%m-%dT%H:%M:%SZ")
+_, l_latam = call("POST", "/licenses", {
+    "track_id": "A", "frame_start": 0, "frame_end": 100, "region": "LATAM",
+    "time_start": TS, "time_end": TE})
+_, v_latam = call("POST", "/versions", {
+    "name": "latam",
+    "segments": [{"source_type": "raw", "track_id": "A", "src_in": 0, "src_out": 100}]})
+call("POST", f"/versions/{v_latam['id']}/finalize")
+_, rel_latam = call("POST", "/releases", {
+    "version_id": v_latam["id"], "region": "LATAM",
+    "time_start": TS, "time_end": TE})
+expect("LATAM release accepted", rel_latam["status"] == "active")
+
+s, pack = call("POST", "/quota-packs", {
+    "name": "latam-pack", "total_slots": 2, "regions": ["LATAM", "EU"],
+    "time_start": (_now - timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+    "time_end": (_now + timedelta(days=90)).strftime("%Y-%m-%dT%H:%M:%SZ")})
+expect("quota pack created", s == 201 and pack["free_slots"] == 2, pack)
+
+window_start = _now + timedelta(seconds=5)
+window_end = _now + timedelta(days=2)
+s, booking = call("POST", "/bookings", {
+    "release_id": rel_latam["id"],
+    "time_start": window_start.strftime("%Y-%m-%dT%H:%M:%SZ"),
+    "time_end": window_end.strftime("%Y-%m-%dT%H:%M:%SZ")})
+expect("booking accepted", s == 201 and booking["status"] == "booked", booking)
+
+# Check-in before its window opens is refused.
+s, body = call("POST", f"/bookings/{booking['id']}/check-in")
+expect("check-in before window -> 409", s == 409, body)
+
+# Wait for the window, then verify inside it.
+wait = (window_start - datetime.now(timezone.utc)).total_seconds() + 1
+if wait > 0:
+    time.sleep(wait)
+s, checked = call("POST", f"/bookings/{booking['id']}/check-in")
+expect("check-in inside window accepted", s == 200 and checked["booking"]["status"] == "checked_in",
+       checked)
+expect("check-in reports the consumed pack", checked["pack"]["id"] == pack["id"]
+       and checked["pack"]["checked_in_slots"] == 1)
+s, again = call("POST", f"/bookings/{booking['id']}/check-in")
+expect("same screening cannot be charged twice -> 409", s == 409)
+
+s, usage = call("GET", f"/quota-packs/{pack['id']}/usage")
+expect("pack usage lists the verified screening",
+       usage["checked_in_slots"] == 1
+       and [b["id"] for b in usage["checked_in_bookings"]] == [booking["id"]])
+
+# Cancellation of a verified screening is refused and the slot is preserved.
+s, _ = call("POST", f"/bookings/{booking['id']}/cancel")
+expect("cannot cancel a checked-in booking -> 409", s == 409)
+
+# A second, unstarted booking can be cancelled, freeing its claim.
+s, b2 = call("POST", "/bookings", {
+    "release_id": rel_latam["id"],
+    "time_start": (_now + timedelta(days=10)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+    "time_end": (_now + timedelta(days=12)).strftime("%Y-%m-%dT%H:%M:%SZ")})
+expect("second booking accepted (one slot left)", s == 201)
+s, _ = call("POST", f"/bookings/{b2['id']}/cancel")
+expect("pending booking cancelled", s == 200)
+s, b2row = call("GET", f"/bookings/{b2['id']}")
+expect("cancelled booking reported", b2row["status"] == "cancelled")
+
+# Revocation invalidates unstarted bookings for that release immediately.
+s, b3 = call("POST", "/bookings", {
+    "release_id": rel_latam["id"],
+    "time_start": (_now + timedelta(days=20)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+    "time_end": (_now + timedelta(days=22)).strftime("%Y-%m-%dT%H:%M:%SZ")})
+expect("third booking accepted (freed slot reused)", s == 201)
+s, rev = call("POST", f"/licenses/{l_latam['id']}/revoke", {"effective_at": None})
+expect("revocation expires the pending booking",
+       b3["id"] in [x["id"] for x in rev["expired_bookings"]])
+s, b3row = call("GET", f"/bookings/{b3['id']}")
+expect("booking expired, not auto-restored", s == 200 and b3row["status"] == "expired")
+s, _ = call("POST", f"/bookings/{b3['id']}/check-in")
+expect("expired booking cannot be verified -> 409", s == 409)
+s, usage = call("GET", f"/quota-packs/{pack['id']}/usage")
+expect("checked-in slot survives revocation", usage["checked_in_slots"] == 1)
+
 print("\nAll end-to-end assertions passed.")

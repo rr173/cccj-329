@@ -142,3 +142,90 @@ class RecheckOut(BaseModel):
     stopped_at: Optional[datetime] = None
     note: Optional[str] = None
     gaps: Optional[List[GapOut]] = None
+
+
+# ---------------------------------------------------------------- quotas ----
+
+
+class QuotaPackIn(BaseModel):
+    name: Optional[str] = None
+    total_slots: int = Field(..., ge=1)
+    regions: List[str] = Field(..., min_length=1)
+    time_start: datetime
+    time_end: datetime
+
+    @field_validator("regions")
+    @classmethod
+    def _regions(cls, v: List[str]) -> List[str]:
+        cleaned = [r.strip() for r in v if r.strip()]
+        if not cleaned:
+            raise ValueError("regions must contain at least one non-empty region")
+        return cleaned
+
+    @field_validator("time_end")
+    @classmethod
+    def _range(cls, v: datetime, info) -> datetime:
+        start = info.data.get("time_start")
+        if start is not None and v <= start:
+            raise ValueError("time_end must be greater than time_start (half-open)")
+        return v
+
+
+class QuotaPackOut(BaseModel):
+    id: int
+    name: Optional[str]
+    total_slots: int
+    regions: List[str]
+    time_start: datetime
+    time_end: datetime
+    created_at: datetime
+    checked_in_slots: int
+    pending_slots: int
+    free_slots: int
+
+
+class BookingIn(BaseModel):
+    release_id: int
+    time_start: datetime
+    time_end: datetime
+
+    @field_validator("time_end")
+    @classmethod
+    def _range(cls, v: datetime, info) -> datetime:
+        start = info.data.get("time_start")
+        if start is not None and v <= start:
+            raise ValueError("time_end must be greater than time_start (half-open)")
+        return v
+
+
+class BookingOut(BaseModel):
+    id: int
+    release_id: int
+    version_id: int
+    region: str
+    time_start: datetime
+    time_end: datetime
+    status: Literal["booked", "checked_in", "cancelled", "expired"]
+    origin_pack_id: int
+    pack_id: Optional[int]
+    checked_in_at: Optional[datetime]
+    cancelled_at: Optional[datetime]
+    expired_at: Optional[datetime]
+    status_reason: Optional[str]
+    created_at: datetime
+
+
+class CheckInOut(BaseModel):
+    booking: BookingOut
+    pack: QuotaPackOut
+    slot_number: int  # 1-based slot index consumed on the pack
+
+
+class PackUsageOut(BaseModel):
+    pack_id: int
+    name: Optional[str]
+    total_slots: int
+    checked_in_slots: int
+    pending_slots: int
+    free_slots: int
+    checked_in_bookings: List[BookingOut]

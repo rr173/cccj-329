@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import sqlite3
-from typing import List, Optional
+from typing import Dict, List, Optional
 
 from .licenses import Gap
 from .schemas import (
+    BookingOut,
     GapOut,
     LicenseOut,
+    QuotaPackOut,
     ReleaseOut,
     ResolvedSpanOut,
     RecheckOut,
@@ -130,4 +132,53 @@ def recheck_out(item: dict) -> RecheckOut:
         stopped_at=stopped_at,
         note=note,
         gaps=gaps_out(gaps),
+    )
+
+
+def pack_out(
+    conn: sqlite3.Connection,
+    row: sqlite3.Row,
+    pending: Optional[Dict[int, int]] = None,
+) -> QuotaPackOut:
+    from . import quotas
+
+    checked_in = quotas.pack_checked_in_count(conn, row["id"])
+    if pending is None:
+        pending = quotas.pending_counts(conn)
+    pending_here = pending.get(row["id"], 0)
+    return QuotaPackOut(
+        id=row["id"],
+        name=row["name"],
+        total_slots=row["total_slots"],
+        regions=quotas.pack_regions(conn, row["id"]),
+        time_start=parse_iso(row["time_start"]),
+        time_end=parse_iso(row["time_end"]),
+        created_at=parse_iso(row["created_at"]),
+        checked_in_slots=checked_in,
+        pending_slots=pending_here,
+        free_slots=max(0, row["total_slots"] - checked_in - pending_here),
+    )
+
+
+def booking_out(conn: sqlite3.Connection, row: sqlite3.Row) -> BookingOut:
+    version_id = conn.execute(
+        "SELECT version_id FROM releases WHERE id = ?", (row["release_id"],)
+    ).fetchone()["version_id"]
+    return BookingOut(
+        id=row["id"],
+        release_id=row["release_id"],
+        version_id=version_id,
+        region=row["region"],
+        time_start=parse_iso(row["time_start"]),
+        time_end=parse_iso(row["time_end"]),
+        status=row["status"],
+        origin_pack_id=row["origin_pack_id"],
+        pack_id=row["pack_id"],
+        checked_in_at=parse_iso(row["checked_in_at"])
+        if row["checked_in_at"]
+        else None,
+        cancelled_at=parse_iso(row["cancelled_at"]) if row["cancelled_at"] else None,
+        expired_at=parse_iso(row["expired_at"]) if row["expired_at"] else None,
+        status_reason=row["status_reason"],
+        created_at=parse_iso(row["created_at"]),
     )

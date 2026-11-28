@@ -157,6 +157,18 @@ def refresh_release(conn: sqlite3.Connection, release: sqlite3.Row) -> sqlite3.R
     return release
 
 
+def refresh_all_active(conn: sqlite3.Connection, now=None) -> None:
+    """Lazily re-check every active, not-yet-ended release in one transaction."""
+    now_dt = ensure_utc(now or now_utc())
+    now_iso = to_iso(now_dt)
+    rows = conn.execute(
+        "SELECT * FROM releases WHERE status = 'active' AND time_end > ?",
+        (now_iso,),
+    ).fetchall()
+    for row in rows:
+        recheck_release(conn, row, now=now_dt)
+
+
 def is_servable(release: sqlite3.Row, now_iso: str) -> bool:
     if release["status"] != "active":
         return False
